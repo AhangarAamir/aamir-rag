@@ -14,8 +14,14 @@ def test_references_built_and_invented_tags_flagged(indexed_corpus):
     hit = engine.get_clause("10.7", "KGD6 PSC")["chunks"][0]
     answer = f'The plan is due within "two hundred (200) days from the date of such declaration" [C{hit["id"]}][C99999][B3].'
     text, report = verify_answer(answer, run_with([hit["id"]]))
-    refs = text.split("## References")[1]
+    body, refs = text.split("## References")
     assert hit["link"] + "#page=" in refs and "&search=two%20hundred%20%28200%29%20days" in refs
+    # no internal tag reaches the reader, in the answer or the References
+    assert not re.search(r"\[C\d+|\[B\d+|C99999", text)
+    # the tag became a named markdown link to the page and the quoted words
+    link = re.search(r'declaration" \[([^\]]+)\]\(([^)]+)\)\.', body)
+    assert link and link.group(1) == f"{hit['document']}, Article 10.7"
+    assert link.group(2).startswith(hit["link"] + f"#page=") and "search=two%20hundred" in link.group(2)
     assert report["unknown"] == [99999]
     assert report["stray_tags"] == ["[B3]"] and "[B3]" not in text.split("## References")[0]
     assert report["unverified_quotes"] == []
@@ -66,8 +72,11 @@ def test_same_document_cited_twice_gives_two_references_on_their_pages(indexed_c
     text, _ = verify_answer(f"Due dates [C{a['id']}]. Retention [C{b['id']}].", run_with([a["id"], b["id"]]))
     refs = [line for line in text.split("## References")[1].splitlines() if line.startswith("- [")]
     assert len(refs) == 2
-    assert f"#page={a['page_start']}&search=" in refs[0] and f"[C{a['id']}]" in refs[0]
-    assert f"#page={b['page_start']}&search=" in refs[1] and f"[C{b['id']}]" in refs[1]
+    assert f"#page={a['page_start']}&search=" in refs[0] and "clause 10.7" in refs[0]
+    assert f"#page={b['page_start']}&search=" in refs[1] and "clause 21.5" in refs[1]
+    body = text.split("## References")[0]
+    assert f"Due dates [{a['document']}, Article 10.7](" in body
+    assert f"Retention [{b['document']}, Article 21.5](" in body
 
 
 def test_quote_lands_on_the_page_that_contains_it(indexed_corpus):
@@ -80,3 +89,19 @@ def test_quote_lands_on_the_page_that_contains_it(indexed_corpus):
     line = next(l.strip() for l in last.splitlines() if len(l.strip()) > 30 and l.strip() in hit["text"])
     targets = reference_targets(hit, [line])
     assert [t["page"] for t in targets] == [hit["page_end"]]
+
+
+def test_adjacent_tags_become_one_list_of_links_and_unknown_tags_vanish(indexed_corpus):
+    a = engine.get_clause("10.7", "KGD6 PSC")["chunks"][0]
+    b = engine.get_clause("21.5", "KGD6 PSC")["chunks"][0]
+    text, _ = verify_answer(f"Both apply [C{a['id']}][C{b['id']}]. Also this [C99999].", run_with([a["id"], b["id"]]))
+    body = text.split("## References")[0]
+    assert "Article 10.7](" in body and "; [" in body and "Article 21.5](" in body
+    assert "Also this." in body and "[C" not in text
+
+
+def test_markdown_link_urls_have_no_raw_brackets_or_spaces():
+    from legal_rag.agents.verify import _md_url
+
+    url = _md_url("https://x/Document%20Center/WPB (RE).pdf#page=2&search=a%20b")
+    assert url == "https://x/Document%20Center/WPB%20%28RE%29.pdf#page=2&search=a%20b"

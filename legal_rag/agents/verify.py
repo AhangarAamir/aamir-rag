@@ -1,4 +1,7 @@
-"""Post-hook: turn [C…] tags into a verified References section.
+"""Post-hook: turn [C…] tags into readable citation links and a verified References section.
+
+The reader never sees an internal tag. Each [C…] in the answer becomes a
+markdown link named after the source, e.g. [KG-D6 JOA, Article 6.9](…#page=12&search=…).
 
 Checks, using only what tools returned in this run:
   - every cited tag was actually retrieved (a tag the model made up is flagged)
@@ -180,6 +183,68 @@ def reference_targets(hit: dict[str, Any], quotes: list[str]) -> list[dict[str, 
     return targets
 
 
+def _md_url(url: str) -> str:
+    """Markdown link destinations end at ")" or a space; percent-encode both."""
+    return url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+
+def _md_text(text: str) -> str:
+    return text.replace("[", "\\[").replace("]", "\\]")
+
+
+def cite_label(hit: dict[str, Any]) -> str:
+    """How a passage is named inline: "KG-D6 JOA, Article 6.9"."""
+    doc = hit["document"]
+    if hit["kind"] == "definition" and hit["defined_term"]:
+        return f"{doc}, definition of “{hit['defined_term']}”"
+    if hit["clause_id"]:
+        return f"{doc}, Article {hit['clause_id']}"
+    if hit["article"]:
+        article = hit["article"]
+        return f"{doc}, Article {article}" if re.fullmatch(r"\d{1,3}[A-Z]?", article) else f"{doc}, {article}"
+    return f"{doc}, p. {hit['page_start']}"
+
+
+# One or more tags in a row, with the spaces before them: " [C12][C14]" or " [C12, C14]".
+_TAG_GROUP_RE = re.compile(r"[ \t]*(?:" + TAG_RE.pattern + r"[ \t]*)*" + TAG_RE.pattern)
+
+
+def inline_citations(body: str, hits: list[dict[str, Any]], quotes: dict[int, list[str]]) -> str:
+    """Replace [C…] tags with markdown links to the cited page and text.
+
+    Tags that match no retrieved passage are removed (the verification note says so).
+    """
+    by_id = {hit["id"]: hit for hit in hits}
+    urls: dict[int, str] = {}
+
+    def url_for(hit: dict[str, Any]) -> str:
+        if hit["id"] not in urls:
+            targets = reference_targets(hit, quotes.get(hit["id"], []))
+            first = targets[0] if targets else {"page": hit["page_start"], "snippet": ""}
+            urls[hit["id"]] = page_link(hit["link"], first["page"], first["snippet"])
+        return urls[hit["id"]]
+
+    def replace(match: re.Match[str]) -> str:
+        links: list[str] = []
+        seen: set[str] = set()
+        for raw in re.findall(r"\d+", match.group(0)):
+            hit = by_id.get(int(raw))
+            if hit is None:
+                continue
+            label = cite_label(hit)
+            if label in seen:
+                continue
+            seen.add(label)
+            links.append(f"[{_md_text(label)}]({_md_url(url_for(hit))})")
+        if not links:
+            return ""
+        before = body[match.start() - 1] if match.start() > 0 else "\n"
+        lead = "" if before in "\n(" else " "
+        return lead + "; ".join(links)
+
+    return _TAG_GROUP_RE.sub(replace, body)
+
+
 def build_references(hits: list[dict[str, Any]], quotes: Optional[dict[int, list[str]]] = None) -> str:
     """One line per cited passage and page, grouped by document in citation order."""
     quotes = quotes or {}
@@ -194,11 +259,11 @@ def build_references(hits: list[dict[str, Any]], quotes: Optional[dict[int, list
                 rows.append((target["page"], hit, target))
         rows.sort(key=lambda r: (r[0], r[1]["id"]))
         for page_no, hit, target in rows:
-            url = page_link(hit["link"], page_no, target["snippet"])
+            url = _md_url(page_link(hit["link"], page_no, target["snippet"]))
             where = _where(hit) + (" (continued)" if target["continued"] else "")
-            label = f"{hit['cite_path']}, p. {page_no}"
+            label = _md_text(f"{hit['cite_path']}, p. {page_no}")
             text = f" — “{target['snippet']}…”" if target["snippet"] else ""
-            lines.append(f"- [{label}]({url}) — {hit['document']}: {where}{text} [C{hit['id']}]")
+            lines.append(f"- [{label}]({url}) — {hit['document']}: {where}{text}")
     return "\n".join(lines)
 
 
@@ -239,19 +304,20 @@ def verify_answer(text: str, run_output: Optional[RunOutput]) -> tuple[str, dict
     if used_tools and not ids and not declined:
         notes.append("This answer cites no passage. Treat it as unverified.")
     if stray:
-        notes.append(f"Removed {len(stray)} malformed citation tag(s): {', '.join(t.strip() for t in stray[:5])}.")
+        notes.append(f"Removed {len(stray)} malformed citation(s).")
     if unknown:
         notes.append(
-            "Citation tag(s) " + ", ".join(f"C{i}" for i in unknown)
-            + " were not returned by any search in this answer and may be invented."
+            f"Removed {len(unknown)} citation(s) that did not match any passage retrieved for this answer; "
+            "the statements they supported may be unverified."
         )
     if report["unverified_quotes"]:
         sample = "; ".join(f"“{q[:90]}{'…' if len(q) > 90 else ''}”" for q in report["unverified_quotes"][:3])
         notes.append(f"Quoted text not found verbatim in the retrieved passages: {sample}")
 
-    parts = [body]
+    quotes = quotes_by_tag(body)
+    parts = [inline_citations(body, hits, quotes)]
     if hits:
-        parts.append(build_references(hits, quotes_by_tag(body)))
+        parts.append(build_references(hits, quotes))
     if notes:
         parts.append("> **Verification:** " + " ".join(notes))
     parts.append(VERIFY_MARK)
