@@ -5,16 +5,21 @@ tags; a post-hook turns them into a References section with real links and
 flags any tag or quote that did not come from this turn's tool results.
 Output is compact plain text, which small local models follow more reliably
 than nested JSON.
+
+Every research tool takes the run's RunContext (injected by Agno, not shown to
+the model) and only sees the documents the request's user may access
+(legal_rag.access). The model cannot widen that scope.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Optional
 
 from agno.run import RunContext
 from agno.tools import Toolkit
 
+from legal_rag import access
 from legal_rag.index import search as engine
 from legal_rag.index import store
 
@@ -61,6 +66,34 @@ def format_hit(hit: dict[str, Any], limit: int | None = None) -> str:
     return f"{head}\n{text}{tail}"
 
 
+def _allowed(run_context: Optional[RunContext]) -> Optional[frozenset[int]]:
+    """Documents this run's user may access; None = no restriction."""
+    return access.allowed_doc_ids(access.user_of(run_context))
+
+
+def list_documents_text(filter: str = "", allowed: Optional[frozenset[int]] = None) -> str:
+    docs = store.list_documents()
+    if allowed is not None:
+        docs = [d for d in docs if d["id"] in allowed]
+    if filter.strip():
+        scope = engine.resolve_documents(filter, allowed=allowed)
+        if scope.doc_ids:
+            docs = scope.documents
+        else:
+            needle = filter.lower()
+            docs = [d for d in docs if needle in f"{d['title']} {d['filename']} {d['family']} {d['block']}".lower()]
+    if not docs:
+        return f'No indexed documents match "{filter}".' if filter else "The library is empty."
+    lines = [f"{len(docs)} document(s):"]
+    for d in docs[:60]:
+        name = d["short_name"] or d["title"]
+        extra = ", ".join(x for x in (d["family"], d["status"], d["doc_date"], f"{d['pages']} pages") if x)
+        lines.append(f"- {name} — {d['folder'] + '/' if d['folder'] else ''}{d['filename']} ({extra})")
+    if len(docs) > 60:
+        lines.append(f"… {len(docs) - 60} more. Narrow the filter.")
+    return "\n".join(lines)
+
+
 def _render(chunks: list[dict[str, Any]], note: str = "", header: str = "", limit: int | None = None) -> str:
     out = []
     if header:
@@ -104,32 +137,17 @@ class LegalResearchTools(Toolkit):
             notes.pop(key, None)
         return "Noted. Thoughts so far:\n" + "\n".join(f"- {t}" for t in mine)
 
-    def list_documents(self, filter: str = "") -> str:
+    def list_documents(self, run_context: RunContext, filter: str = "") -> str:
         """List indexed documents with their names, family, date and status. Use it to check that a document the user names is indexed and to get its exact name.
 
         Args:
             filter: Optional words to match against name, file, family or block (e.g. "KG-D6", "JOA"). Empty lists everything.
         """
-        docs = store.list_documents()
-        if filter.strip():
-            scope = engine.resolve_documents(filter)
-            if scope.doc_ids:
-                docs = scope.documents
-            else:
-                needle = filter.lower()
-                docs = [d for d in docs if needle in f"{d['title']} {d['filename']} {d['family']} {d['block']}".lower()]
-        if not docs:
-            return f'No indexed documents match "{filter}".' if filter else "The library is empty."
-        lines = [f"{len(docs)} document(s):"]
-        for d in docs[:60]:
-            name = d["short_name"] or d["title"]
-            extra = ", ".join(x for x in (d["family"], d["status"], d["doc_date"], f"{d['pages']} pages") if x)
-            lines.append(f"- {name} — {d['folder'] + '/' if d['folder'] else ''}{d['filename']} ({extra})")
-        if len(docs) > 60:
-            lines.append(f"… {len(docs) - 60} more. Narrow the filter.")
-        return "\n".join(lines)
+        return list_documents_text(filter, _allowed(run_context))
 
-    def search_documents(self, query: str, document: str = "", family: str = "", max_results: int = 8) -> str:
+    def search_documents(
+        self, run_context: RunContext, query: str, document: str = "", family: str = "", max_results: int = 8
+    ) -> str:
         """Hybrid keyword + semantic search over every indexed passage. Abbreviations (PSC, JOA, KG-D6, PI, MoPNG …) are expanded automatically.
 
         Args:
@@ -138,7 +156,10 @@ class LegalResearchTools(Toolkit):
             family: Optional document family code: PSC, JOA, JAO, PML, RSC, PEL, FDP, DGH, MCM, MCR, MOM, AMENDMENT, ASSIGNMENT, NOTIFICATION.
             max_results: Passages to return (1-12).
         """
-        result = engine.search(query, document=document, family=family, top_k=max(1, min(int(max_results or 8), 12)))
+        result = engine.search(
+            query, document=document, family=family, top_k=max(1, min(int(max_results or 8), 12)),
+            allowed=_allowed(run_context),
+        )
         scope = ", ".join(s["document"] for s in result.get("scope", []))
         header = f'Search: "{result["query"]}"'
         if result.get("expanded"):
@@ -147,27 +168,27 @@ class LegalResearchTools(Toolkit):
             header += f" · within: {scope}"
         return _render(result["hits"], result.get("note", ""), header, SEARCH_SNIPPET)
 
-    def get_clause(self, clause: str, document: str = "") -> str:
+    def get_clause(self, run_context: RunContext, clause: str, document: str = "") -> str:
         """Exact full text of a numbered clause with its sub-clauses (e.g. "10.7"), a whole article ("10" or "Article 10"), or a part ("Appendix C", "Schedule 4"). Use whenever the user or a passage names a clause.
 
         Args:
             clause: Clause number, article number or part label.
             document: Document name, e.g. "KG-D6 PSC". Strongly recommended: many contracts reuse the same clause numbers.
         """
-        result = engine.get_clause(clause, document)
+        result = engine.get_clause(clause, document, allowed=_allowed(run_context))
         return _render(result["chunks"], result.get("note", ""), f"Clause lookup: {clause}" + (f" in {document}" if document else ""))
 
-    def find_definition(self, term: str, document: str = "") -> str:
+    def find_definition(self, run_context: RunContext, term: str, document: str = "") -> str:
         """Definition of a defined term ("Discovery", "Contract Area", "Petroleum"). Tolerates small spelling mistakes.
 
         Args:
             term: The defined term.
             document: Document name to look in. Empty searches all documents.
         """
-        result = engine.find_definition(term, document)
+        result = engine.find_definition(term, document, allowed=_allowed(run_context))
         return _render(result["chunks"], result.get("note", ""), f"Definition lookup: {term}" + (f" in {document}" if document else ""))
 
-    def read_pages(self, document: str, start_page: int, end_page: int = 0) -> str:
+    def read_pages(self, run_context: RunContext, document: str, start_page: int, end_page: int = 0) -> str:
         """Read a document in order from start_page (up to 5 pages). Use to continue a truncated passage, read tables, schedules or letters.
 
         Args:
@@ -175,7 +196,7 @@ class LegalResearchTools(Toolkit):
             start_page: First page (1-based).
             end_page: Last page. Empty or 0 reads one page.
         """
-        result = engine.read_pages(document, start_page, end_page)
+        result = engine.read_pages(document, start_page, end_page, allowed=_allowed(run_context))
         header = f"Reading {result.get('document', document)} from page {start_page}"
         if result.get("pages"):
             header += f" (document has {result['pages']} pages)"
@@ -226,4 +247,4 @@ class LibraryTools(Toolkit):
         Args:
             filter: Optional words to match.
         """
-        return LegalResearchTools.list_documents(self, filter)  # type: ignore[arg-type]
+        return list_documents_text(filter)

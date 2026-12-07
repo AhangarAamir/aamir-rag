@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { getSessionRuns, listSessions, runQuery, runsToMessages } from "./api.js";
-import { getUserId, newSessionId } from "./storage.js";
+import { clearUserEmail, getUserEmail, newSessionId, setUserEmail } from "./storage.js";
 
 function toolLabel(name) {
   if (name === "think") return "Thinking";
@@ -132,8 +132,70 @@ function MessageBubble({ message, query, sessionId, userId }) {
   );
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function EmailGate({ onSubmit }) {
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState("");
+  const submit = (e) => {
+    e.preventDefault();
+    const value = email.trim().toLowerCase();
+    if (!EMAIL_RE.test(value)) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    onSubmit(value);
+  };
+  return (
+    <div className="email-gate">
+      <form className="email-card" onSubmit={submit}>
+        <h2>Legal RAG</h2>
+        <p>Enter your email to start. You will only see answers from the folders your email can access.</p>
+        <input
+          type="email"
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            setError("");
+          }}
+          placeholder="name@ril.com"
+          autoFocus
+          autoComplete="email"
+        />
+        {error && <p className="email-error">{error}</p>}
+        <button type="submit" className="new-chat" disabled={!email.trim()}>
+          Continue
+        </button>
+      </form>
+    </div>
+  );
+}
+
 export default function App() {
-  const userId = useMemo(() => getUserId(), []);
+  const [email, setEmail] = useState(() => getUserEmail());
+  if (!email) {
+    return (
+      <EmailGate
+        onSubmit={(value) => {
+          setUserEmail(value);
+          setEmail(value);
+        }}
+      />
+    );
+  }
+  return (
+    <Chat
+      key={email}
+      userId={email}
+      onSignOut={() => {
+        clearUserEmail();
+        setEmail("");
+      }}
+    />
+  );
+}
+
+function Chat({ userId, onSignOut }) {
   const [sessionId, setSessionId] = useState(() => newSessionId());
   const [sessions, setSessions] = useState([]);
   const [messages, setMessages] = useState([]);
@@ -371,7 +433,7 @@ export default function App() {
         </button>
         <p className="session-label">Previous sessions</p>
         <nav className="session-list">
-          {sessions.length === 0 && <p className="empty">No chats for this browser yet.</p>}
+          {sessions.length === 0 && <p className="empty">No chats for this user yet.</p>}
           {sessions.map((session) => (
             <button
               key={session.session_id}
@@ -385,9 +447,14 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <p className="user-chip" title={userId}>
-          Browser user · {userId.slice(0, 8)}
-        </p>
+        <div className="user-row">
+          <p className="user-chip" title={userId}>
+            {userId}
+          </p>
+          <button type="button" className="ghost switch-user" onClick={onSignOut} disabled={streaming}>
+            Switch user
+          </button>
+        </div>
       </aside>
 
       <main className="main">

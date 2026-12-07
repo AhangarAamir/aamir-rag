@@ -9,6 +9,8 @@ from legal_rag.index import search as engine
 from legal_rag.ingest.pipeline import ingest_path
 from legal_rag.ingest.structure import parse_markdown
 
+RC = SimpleNamespace(user_id=None, session_state={}, run_id="t")
+
 MD = """# Constitution notes
 
 Intro text that explains what this document covers in some detail here.
@@ -52,28 +54,28 @@ def test_get_clause_on_markdown(md_doc):
 
 
 def test_read_markdown_section_live(md_doc):
-    out = SourceFileTools().read_markdown_section("rights", "14")
+    out = SourceFileTools().read_markdown_section(RC, "rights", "14")
     assert "equality before the law" in out and "14.1 Equal protection" in out
     assert "[C" in out  # citable
 
 
 def test_read_pdf_pages_live_with_layout(indexed_corpus):
-    out = SourceFileTools().read_source_pages("KGD6 PSC", 10, keep_layout=True)
+    out = SourceFileTools().read_source_pages(RC, "KGD6 PSC", 10, keep_layout=True)
     assert "Government 40%" in out and "--- page 10 ---" in out
     assert "Cite with the indexed passages" in out
 
 
 def test_grep_source_finds_phrase_across_files(indexed_corpus):
-    out = SourceFileTools().grep_source("deed of adherence")
+    out = SourceFileTools().grep_source(RC, "deed of adherence")
     assert "DGH approval assignment 2018.pdf" in out and "KG-DWN-98_3 PSC.pdf" in out
 
 
 def test_grep_reports_unknown_document(indexed_corpus):
-    assert "No file in the corpus matches" in SourceFileTools().grep_source("royalty", document="Mahanadi 2009")
+    assert "No file in the corpus matches" in SourceFileTools().grep_source(RC, "royalty", document="Mahanadi 2009")
 
 
 def test_quotes_from_live_reads_count_as_verified(indexed_corpus):
-    live = SourceFileTools().read_source_pages("KGD6 PSC", 10, keep_layout=True)
+    live = SourceFileTools().read_source_pages(RC, "KGD6 PSC", 10, keep_layout=True)
     tag = engine.get_clause("10.7", "KGD6 PSC")["chunks"][0]["id"]
     run = SimpleNamespace(tools=[SimpleNamespace(result=live), SimpleNamespace(result=f"[C{tag}] x")])
     _, report = verify_answer(f'At that band the split is "IM 2.5 or more but less than 3.5" [C{tag}].', run)

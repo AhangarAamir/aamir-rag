@@ -33,6 +33,12 @@ def main() -> None:
         status_main(rest)
         return
 
+    if mode == "access":
+        from legal_rag.cli.access import access_main
+
+        access_main(rest)
+        return
+
     if mode in {"query", "ask", "q"}:
         from legal_rag.cli.query import main as query_main
 
@@ -52,7 +58,8 @@ def main() -> None:
     print("  uv run python main.py reembed [--workers N]")
     print("  uv run python main.py links")
     print("  uv run python main.py status")
-    print("  uv run python main.py query [question]")
+    print("  uv run python main.py access audit | check EMAIL")
+    print("  uv run python main.py query [--user EMAIL] [question]")
     print("  uv run python main.py os")
     sys.exit(1)
 

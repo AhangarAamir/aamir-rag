@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "unlisted_users": "all",
+  "admins": [],
+  "rules": [
+    {
+      "name": "PSC/RSC/JOA/PML/PEL - Document Center",
+      "folders": ["PSC", "RSC", "JOA", "PML", "PEL"],
+      "users": [
+        "sanjay.roy@ril.com",
+        "tella.narasimhareddy@ril.com",
+        "yogita.shetty@ril.com",
+        "Chitra.Kubair@ril.com"
+      ]
+    }
+  ]
+}

@@ -1,12 +1,16 @@
-const USER_KEY = "legal-rag-user-id";
+const EMAIL_KEY = "legal-rag-user-email";
 
-export function getUserId() {
-  let id = localStorage.getItem(USER_KEY);
-  if (!id) {
-    id = crypto.randomUUID();
-    localStorage.setItem(USER_KEY, id);
-  }
-  return id;
+// The user's email is sent as user_id, so the server applies that user's folder access.
+export function getUserEmail() {
+  return localStorage.getItem(EMAIL_KEY) || "";
+}
+
+export function setUserEmail(email) {
+  localStorage.setItem(EMAIL_KEY, email);
+}
+
+export function clearUserEmail() {
+  localStorage.removeItem(EMAIL_KEY);
 }
 
 export function newSessionId() {

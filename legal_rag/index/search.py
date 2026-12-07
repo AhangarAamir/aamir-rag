@@ -96,15 +96,40 @@ def _scope_sql(doc_ids: Sequence[int], alias: str = "c") -> tuple[str, list[int]
 
 # ------------------------------------------------------------------ documents
 
-def resolve_documents(text: str, family: str = "") -> Scope:
-    """Map a free-text document reference ("KGD6 PSC", a file name) to documents."""
+def _restrict(doc_ids: Sequence[int], allowed: Optional[Iterable[int]]) -> Optional[list[int]]:
+    """Document ids a query may use, given the user's access (legal_rag.access).
+
+    allowed None -> no restriction: doc_ids as they are ([] still means "all").
+    Otherwise    -> the scope inside the allowed set, or the allowed set itself.
+    Returns None when nothing is visible: the caller must return no hits, because
+    an empty list would mean "all documents" further down.
+    """
+    if allowed is None:
+        return list(doc_ids)
+    allowed_set = set(allowed)
+    ids = [i for i in doc_ids if i in allowed_set] if doc_ids else sorted(allowed_set)
+    return ids or None
+
+
+def resolve_documents(text: str, family: str = "", allowed: Optional[Iterable[int]] = None) -> Scope:
+    """Map a free-text document reference ("KGD6 PSC", a file name) to documents.
+
+    With `allowed`, documents outside it are treated as if they were not indexed:
+    they never match and are never named in the notes.
+    """
     text = (text or "").strip()
-    docs = store.list_documents()
+    visible = store.list_documents()
+    if allowed is not None:
+        allowed_set = set(allowed)
+        visible = [d for d in visible if d["id"] in allowed_set]
+    docs = visible
     fam = family_by_code(family) if family else None
     if fam:
         docs = [d for d in docs if d["family"] == fam.code]
     if not text:
         if fam:
+            if not docs:
+                return Scope(note=f"No indexed {fam.code} documents.", unmatched=True)
             return Scope([d["id"] for d in docs], docs, f"All {fam.code} documents.")
         return Scope()
 
@@ -140,7 +165,7 @@ def resolve_documents(text: str, family: str = "") -> Scope:
             scored.append((score, doc))
 
     if not scored:
-        names = ", ".join(sorted({d["short_name"] or d["title"] for d in store.list_documents()})[:25])
+        names = ", ".join(sorted({d["short_name"] or d["title"] for d in visible})[:25])
         return Scope(
             note=f'No indexed document matches "{text}". Indexed documents include: {names or "none"}.',
             unmatched=True,
@@ -314,13 +339,16 @@ def search(
     family: str = "",
     top_k: int = SEARCH_TOP_K,
     use_vectors: bool = True,
+    allowed: Optional[Iterable[int]] = None,
 ) -> dict[str, Any]:
     query = fix_typos((query or "").strip())
-    scope = resolve_documents(document, family) if (document or family) else Scope()
+    scope = resolve_documents(document, family, allowed) if (document or family) else Scope()
     if (document or family) and scope.unmatched:
         return {"hits": [], "note": scope.note, "scope": [], "query": query}
 
-    doc_ids = scope.doc_ids
+    doc_ids = _restrict(scope.doc_ids, allowed)
+    if doc_ids is None:
+        return {"hits": [], "note": "No matching text.", "scope": [], "query": query}
     clauses = _clause_numbers(query)
     articles = [m.group(1) for m in _ARTICLE_IN_TEXT.finditer(query)]
     words = _words(query)
@@ -387,12 +415,16 @@ def _scope_view(scope: Scope) -> list[dict[str, Any]]:
 
 # ------------------------------------------------------------------ exact lookups
 
-def get_clause(clause: str, document: str = "", max_chars: int = 14000) -> dict[str, Any]:
+def get_clause(
+    clause: str, document: str = "", max_chars: int = 14000, allowed: Optional[Iterable[int]] = None
+) -> dict[str, Any]:
     clause = (clause or "").strip()
-    scope = resolve_documents(document) if document else Scope()
+    scope = resolve_documents(document, allowed=allowed) if document else Scope()
     if document and scope.unmatched:
         return {"chunks": [], "note": scope.note}
-    doc_ids = scope.doc_ids
+    doc_ids = _restrict(scope.doc_ids, allowed)
+    if doc_ids is None:
+        return {"chunks": [], "note": f"No {clause} found."}
 
     match = re.fullmatch(r"(?i)(?:article|art\.?|clause|section)?\s*(\d{1,3}[A-Z]?(?:\.\d{1,3}){0,3})\s*\.?", clause)
     if match:
@@ -453,12 +485,15 @@ def get_clause(clause: str, document: str = "", max_chars: int = 14000) -> dict[
     return {"chunks": out, "note": note}
 
 
-def find_definition(term: str, document: str = "") -> dict[str, Any]:
+def find_definition(term: str, document: str = "", allowed: Optional[Iterable[int]] = None) -> dict[str, Any]:
     term = (term or "").strip().strip("\"“”'")
-    scope = resolve_documents(document) if document else Scope()
+    scope = resolve_documents(document, allowed=allowed) if document else Scope()
     if document and scope.unmatched:
         return {"chunks": [], "note": scope.note}
-    scope_sql, params = _scope_sql(scope.doc_ids)
+    doc_ids = _restrict(scope.doc_ids, allowed)
+    if doc_ids is None:
+        return {"chunks": [], "note": f'"{term}" is not a defined term in the indexed definitions.'}
+    scope_sql, params = _scope_sql(doc_ids)
     rows = store.query(
         f"{_HIT_SQL} WHERE c.defined_term = ? COLLATE NOCASE {scope_sql} ORDER BY c.doc_id, c.ord",
         [term, *params],
@@ -481,7 +516,7 @@ def find_definition(term: str, document: str = "") -> dict[str, Any]:
             )
             note = f'No exact definition of "{term}". Closest defined terms: {", ".join(picks)}.'
     if not rows:
-        found = search(f'"{term}" means', document=document, top_k=5)
+        found = search(f'"{term}" means', document=document, top_k=5, allowed=allowed)
         return {
             "chunks": found["hits"],
             "note": f'"{term}" is not a defined term in the indexed definitions. Showing text that uses it.',
@@ -489,8 +524,10 @@ def find_definition(term: str, document: str = "") -> dict[str, Any]:
     return {"chunks": [_hit(r) for r in rows[:8]], "note": note}
 
 
-def read_pages(document: str, start_page: int, end_page: int = 0, max_chars: int = 12000) -> dict[str, Any]:
-    scope = resolve_documents(document)
+def read_pages(
+    document: str, start_page: int, end_page: int = 0, max_chars: int = 12000, allowed: Optional[Iterable[int]] = None
+) -> dict[str, Any]:
+    scope = resolve_documents(document, allowed=allowed)
     if scope.unmatched or not scope.doc_ids:
         return {"chunks": [], "note": scope.note or "Name the document to read."}
     doc = scope.documents[0]

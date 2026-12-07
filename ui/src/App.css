@@ -465,3 +465,81 @@ h1 {
     padding-right: 1rem;
   }
 }
+
+.user-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: auto;
+}
+
+.user-row .user-chip {
+  flex: 1;
+  min-width: 0;
+}
+
+.switch-user {
+  flex: none;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.75rem;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+.switch-user:hover {
+  color: var(--text);
+}
+
+.email-gate {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 1rem;
+}
+
+.email-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  width: min(26rem, 100%);
+  padding: 1.6rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.email-card h2 {
+  margin: 0;
+}
+
+.email-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.email-card input {
+  font: inherit;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.email-card input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.email-card .new-chat:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.email-card .email-error {
+  color: var(--danger);
+}

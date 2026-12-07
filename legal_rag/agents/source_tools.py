@@ -12,6 +12,9 @@ as fixed argument lists (no shell, no user-built commands) with a timeout, and
 only on files inside CORPUS_DIR. When poppler is missing, pypdf is used in-process.
 Results from indexed files list the [C…] tags of the indexed passages on the same
 pages, so the answer can still cite verifiable passages.
+
+Every file lookup is limited to the folders the request's user may access
+(legal_rag.access), including files that are not indexed yet.
 """
 
 from __future__ import annotations
@@ -25,7 +28,10 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Optional
 
+from agno.run import RunContext
 from agno.tools import Toolkit
+
+from legal_rag import access
 
 from legal_rag.config import CORPUS_DIR
 from legal_rag.index import store
@@ -54,26 +60,30 @@ def _inside(path: Path) -> bool:
         return False
 
 
-def _all_files(folder: str = "") -> list[Path]:
+def _all_files(folder: str = "", user: Optional[str] = None) -> list[Path]:
     base = (_corpus() / folder.strip("/").replace("\\", "/")).resolve() if folder else _corpus()
     if not _inside(base) or not base.exists():
         return []
     files = [p for p in base.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES
-             and not any(part.startswith(".") for part in p.relative_to(_corpus()).parts)]
+             and not any(part.startswith(".") for part in p.relative_to(_corpus()).parts)
+             and access.can_access(user, p.relative_to(_corpus()).as_posix())]
     return sorted(files)[:MAX_GREP_FILES]
 
 
-def find_files(document: str, folder: str = "") -> tuple[list[Path], str]:
-    """Indexed documents by name/alias first, then file-name / path match on disk."""
+def find_files(document: str, folder: str = "", user: Optional[str] = None) -> tuple[list[Path], str]:
+    """Indexed documents by name/alias first, then file-name / path match on disk.
+
+    Only files `user` may access are returned (legal_rag.access).
+    """
     document = (document or "").strip()
     if not document:
-        return _all_files(folder), ""
-    scope = resolve_documents(document)
+        return _all_files(folder, user), ""
+    scope = resolve_documents(document, allowed=access.allowed_doc_ids(user))
     if scope.documents:
         paths = [(_corpus() / d["rel_path"]) for d in scope.documents]
-        return [p for p in paths if p.is_file() and _inside(p)], ""
+        return [p for p in paths if p.is_file() and _inside(p) and access.can_access(user, rel(p))], ""
     needle = re.sub(r"[^a-z0-9]+", "", document.lower())
-    hits = [p for p in _all_files(folder)
+    hits = [p for p in _all_files(folder, user)
             if needle and needle in re.sub(r"[^a-z0-9]+", "", p.relative_to(_corpus()).as_posix().lower())]
     if hits:
         return hits, ""
@@ -222,7 +232,9 @@ class SourceFileTools(Toolkit):
             **kwargs,
         )
 
-    def read_source_pages(self, document: str, start_page: int, end_page: int = 0, keep_layout: bool = False) -> str:
+    def read_source_pages(
+        self, run_context: RunContext, document: str, start_page: int, end_page: int = 0, keep_layout: bool = False
+    ) -> str:
         """Read pages straight from the original file (PDF via pdftotext, or Markdown/text), not from the index.
         Use to check exact wording, to read tables/schedules (keep_layout=True keeps columns aligned), or to read a file that is not indexed yet.
 
@@ -232,7 +244,7 @@ class SourceFileTools(Toolkit):
             end_page: Last page (at most 6 pages per call). 0 reads one page.
             keep_layout: True to preserve column layout (tables, fiscal schedules).
         """
-        files, note = find_files(document)
+        files, note = find_files(document, user=access.user_of(run_context))
         if not files:
             return note or f'No file found for "{document}".'
         first = max(1, int(start_page or 1))
@@ -277,7 +289,7 @@ class SourceFileTools(Toolkit):
             out.append(tags)
         return "\n".join(out)
 
-    def read_markdown_section(self, document: str, heading: str) -> str:
+    def read_markdown_section(self, run_context: RunContext, document: str, heading: str) -> str:
         """Read one section of a Markdown/text file straight from disk, by heading number or title, including its sub-sections.
         Example: heading="14.2" or "Article 21" or "Equality before the law".
 
@@ -285,7 +297,7 @@ class SourceFileTools(Toolkit):
             document: Document name or part of its file name.
             heading: Section number or (part of) the heading title.
         """
-        files, note = find_files(document)
+        files, note = find_files(document, user=access.user_of(run_context))
         files = [p for p in files if p.suffix.lower() in TEXT_SUFFIXES]
         if not files:
             return note or f'No Markdown/text file found for "{document}". For PDFs use get_clause or read_source_pages.'
@@ -325,7 +337,9 @@ class SourceFileTools(Toolkit):
                 tags = "Cite with: " + "; ".join(f"[C{r['id']}] {r['clause_id'] or 'Article ' + r['article']}" for r in rows)
         return "\n".join(x for x in (f"File: {rel(path)} · section “{section['title']}”", body, tags) if x)
 
-    def grep_source(self, pattern: str, document: str = "", folder: str = "", max_hits: int = 10) -> str:
+    def grep_source(
+        self, run_context: RunContext, pattern: str, document: str = "", folder: str = "", max_hits: int = 10
+    ) -> str:
         """Search the raw text of the original files (like grep), page by page, with surrounding lines.
         Finds exact phrases, numbers and names, including in files not indexed yet. Several words must all appear within a few lines.
 
@@ -353,14 +367,16 @@ class SourceFileTools(Toolkit):
                     return i + 1, "\n".join(lines[max(0, i - 2): i + 4]).strip()
             return None
 
-        # Scope: a named document, a folder, or everything.
+        # Scope: a named document, a folder, or everything the user may access.
+        user = access.user_of(run_context)
+        allowed = access.allowed_doc_ids(user)
         doc_ids: list[int] = []
         disk_files: list[Path] = []
         if document.strip():
-            scope = resolve_documents(document)
+            scope = resolve_documents(document, allowed=allowed)
             doc_ids = scope.doc_ids
             if not doc_ids:
-                disk_files, note = find_files(document, folder)
+                disk_files, note = find_files(document, folder, user)
                 if not disk_files:
                     return note or f'No file matches "{document}".'
         folder_prefix = folder.strip("/").replace("\\", "/")
@@ -370,6 +386,10 @@ class SourceFileTools(Toolkit):
         if doc_ids:
             where.append(f"d.id IN ({','.join('?' * len(doc_ids))})")
             params += doc_ids
+        if allowed is not None:
+            # An empty set becomes IN (NULL), which matches nothing (never "all").
+            where.append(f"d.id IN ({','.join('?' * len(allowed)) or 'NULL'})")
+            params += sorted(allowed)
         if folder_prefix:
             where.append("d.rel_path LIKE ?")
             params.append(folder_prefix + "/%")
@@ -390,15 +410,19 @@ class SourceFileTools(Toolkit):
                 hits.append(f"{row['rel_path']} · p. {row['page_no']}, line {found[0]}:\n{found[1]}")
                 if len(hits) >= limit:
                     break
-        indexed_docs = len(doc_ids) if doc_ids else int(store.query(
-            "SELECT COUNT(*) n FROM documents d WHERE " + ("d.rel_path LIKE ?" if folder_prefix else "1=1"),
-            [folder_prefix + "/%"] if folder_prefix else [],
-        )[0]["n"])
+        if doc_ids:
+            indexed_docs = len(doc_ids)
+        else:
+            count_rows = store.query(
+                "SELECT d.id FROM documents d WHERE " + ("d.rel_path LIKE ?" if folder_prefix else "1=1"),
+                [folder_prefix + "/%"] if folder_prefix else [],
+            )
+            indexed_docs = sum(1 for r in count_rows if allowed is None or int(r["id"]) in allowed)
 
         # 2) Files on disk that are not indexed yet: extract them (capped, slower).
         unindexed_read = 0
         if len(hits) < limit and not doc_ids:
-            candidates = disk_files or _all_files(folder_prefix)
+            candidates = disk_files or _all_files(folder_prefix, user)
             known = {r["rel_path"] for r in store.query("SELECT rel_path FROM documents")}
             for path in [p for p in candidates if rel(p) not in known][:50]:
                 try:

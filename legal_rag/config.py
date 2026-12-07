@@ -36,6 +36,8 @@ INCOMING_DIR = DATA_DIR / "incoming"
 # the Document Center links stored in documents.link.
 CORPUS_DIR = _path("CORPUS_DIR", INCOMING_DIR)
 INDEX_DB = DATA_DIR / "index.db"
+# Folder-level access rules (legal_rag.access). No file = access control off.
+ACCESS_RULES_FILE = _path("ACCESS_RULES_FILE", DATA_DIR / "access_rules.json")
 SESSIONS_DB_FILE = DATA_DIR / "sessions.db"
 
 for _dir in (DATA_DIR, INCOMING_DIR, CORPUS_DIR):
@@ -82,6 +84,10 @@ DOC_CENTER_BASE_URL = os.getenv(
 SITES_BASE_URL = os.getenv("SITES_BASE_URL", "https://enp1.ril.com").strip()
 
 # ---- Server
+# When set, /agents/* and /sessions* require the header X-API-Key with this value,
+# so only the client's backend can call them (and choose user_id).
+CLIENT_API_KEY = os.getenv("CLIENT_API_KEY", "").strip()
+
 HOST = os.getenv("HOST") or os.getenv("AGENT_OS_HOST") or "127.0.0.1"
 PORT = int(os.getenv("PORT") or os.getenv("AGENT_OS_PORT") or "8000")
 

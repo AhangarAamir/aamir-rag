@@ -56,6 +56,9 @@ uv run python main.py reembed                   # after changing EMBEDDING_MODEL
 uv run python main.py links                     # rebuild documents.link after changing base URLs
 uv run python main.py status
 uv run python main.py query What is the participating interest of RIL?
+uv run python main.py query --user sanjay.roy@ril.com "What does Article 10.7 of the KGD6 PSC say?"
+uv run python main.py access audit              # what the folder rules cover (read-only)
+uv run python main.py access check sanjay.roy@ril.com
 uv run python main.py os                        # AgentOS + UI
 uv run pytest                                   # offline tests (no API calls)
 ```
@@ -94,6 +97,53 @@ Built at ingest by `legal_rag.domain.document_link`, with the rules the old quer
 | `sites/Regulatory/KGD6/.../Document Center/file.pdf` | `https://enp1.ril.com/sites/Regulatory/KGD6/.../Document%20Center/file.pdf` |
 | `RSC/aamirWS/data/ril_data/RSC/file.pdf` | `.../Document%20Center/RSC/file.pdf` (workspace segment removed) |
 
+## Folder access (`data/access_rules.json`)
+
+Who can read which folders. Nothing is re-ingested: access is decided at query time from
+`documents.rel_path`, so a rule change applies to the existing `index.db` at once.
+
+1. The client sends the logged-in user's email as `user_id` on `POST /agents/query-agent/runs`.
+2. Every research tool (search, clause, definition, pages, source files) only sees documents the user may access.
+   A document outside the user's folders is answered like a document that does not exist.
+
+Rules, copied from `access_rules.example.json`:
+
+```json
+{
+  "enabled": true,
+  "unlisted_users": "all",
+  "admins": [],
+  "rules": [
+    {"name": "PSC/RSC/JOA/PML/PEL - Document Center",
+     "folders": ["PSC", "RSC", "JOA", "PML", "PEL"],
+     "users": ["sanjay.roy@ril.com", "tella.narasimhareddy@ril.com",
+               "yogita.shetty@ril.com", "Chitra.Kubair@ril.com"]}
+  ]
+}
+```
+
+- **A user on one or more lists** sees only the folders of those lists (all of them together).
+- **A user on no list**, or a request with no `user_id`: `"unlisted_users": "all"` = everything (today's behaviour);
+  `"none"` = nothing.
+- **`admins`** see everything. **`"enabled": false`**, or no file at all, turns access control off.
+- **Folders** are prefixes of the path under `CORPUS_DIR`, matched case-insensitively on folder boundaries
+  (`PSC` covers `PSC/Domestic/x.pdf`, not `sites/Regulatory/KGD6/PSC/x.pdf`). Emails ignore case.
+- **Changes:** the file is re-read when it changes, with no restart. If an edit makes the file invalid, the last good
+  rules stay in force. If there were none, everyone is blocked until it is fixed.
+- **Next phase:** add another rule. No code change is needed.
+
+Before switching it on, run `main.py access audit` on the server. It lists, for each rule:
+- how many documents it covers;
+- PSC/RSC/JOA/JAO/PML/PEL-looking documents that no rule covers;
+- the top-level folders, so prefixes can be copied exactly.
+
+Anyone who can reach the API can put any email in `user_id`. Set `CLIENT_API_KEY` so that `/agents/*` and
+`/sessions*` require the `X-API-Key` header, and only the client's backend knows the key. The bundled test UI
+does not send that header, so it stops working while the key is set. `/files/<path>` takes `?user_id=` and
+applies the same rules.
+
+The `/observability` and `/learning` dashboards show every user's questions and answers. Keep them internal.
+
 ## Config (`.env`)
 
 | Variable | Meaning |
@@ -108,6 +158,8 @@ Built at ingest by `legal_rag.domain.document_link`, with the rules the old quer
 | `DOC_CENTER_BASE_URL`, `SITES_BASE_URL` | link bases; both empty = local `/files/` links |
 | `SEARCH_TOP_K`, `CHUNK_MAX_CHARS`, `NUM_HISTORY_RUNS`, `TOOL_CALL_LIMIT` | retrieval / agent tuning |
 | `HOST`, `PORT`, `CORS_ALLOWED_ORIGINS` | server |
+| `ACCESS_RULES_FILE` | folder access rules, default `data/access_rules.json` |
+| `CLIENT_API_KEY` | optional: when set, `/agents/*` and `/sessions*` need `X-API-Key` |
 | `OBS_*` | observability, see below |
 
 ## Observability dashboard
